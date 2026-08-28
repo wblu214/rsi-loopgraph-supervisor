@@ -4,6 +4,102 @@
 
 ---
 
+## 0. 架构图（速览）
+
+四张图：分层、LoopGraph、状态机、数据流。GitHub 会把这些 Mermaid 代码块渲染成彩色矢量图。
+
+### 0.1 分层架构
+
+```mermaid
+graph TD
+    subgraph PRES["展示层"]
+        CLI["CLI · demo/run.ts"]
+        WEB["Web 面板 · web/"]
+    end
+
+    subgraph ADAPT["接入层 adapters · 实现 HarnessAdapter"]
+        MOCK["mockHarness<br/>确定性假实现"]
+        DSH["DshHarnessAdapter<br/>ctx.subagents 委派"]
+        PLUGIN["plugin.ts<br/>Cordis 插件"]
+    end
+
+    subgraph CORE["core · harness-neutral · 零 DSH 依赖"]
+        ENGINE["engine.ts<br/>LoopGraphSupervisor 状态机"]
+        HARNESS["harness.ts<br/>HarnessAdapter 接口"]
+        STORE["store.ts<br/>JsonlStore"]
+        TYPES["types.ts<br/>领域模型"]
+    end
+
+    DISK["磁盘持久化<br/>events.jsonl + snapshots.jsonl"]
+
+    CLI --> ENGINE
+    WEB --> ENGINE
+    MOCK --> HARNESS
+    DSH --> HARNESS
+    PLUGIN --> DSH
+    ENGINE --> HARNESS
+    ENGINE --> STORE
+    ENGINE --> TYPES
+    STORE --> DISK
+```
+
+### 0.2 LoopGraph（作业那张图）
+
+```mermaid
+graph LR
+    START((start)) --> EXE["execute<br/>干活/改进"]
+    EXE -->|always| VER["verify<br/>验证"]
+    VER -->|"pass 通过"| GATE["gate<br/>人工签字 HITL"]
+    VER -->|"fail 不过"| EXE
+    GATE -->|"pass 签"| PRO["promote<br/>晋级 → released"]
+    GATE -->|"fail 不签"| EXE
+    PRO -->|always| ENDN((end))
+```
+
+### 0.3 一次 run 的状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> running : start()
+    running --> paused : pause()
+    paused --> running : resume()
+    running --> awaiting_hitl : 遇到 gate
+    awaiting_hitl --> running : approve / reject
+    running --> rolled_back : rollback()
+    rolled_back --> running : resume()
+    running --> completed : 走完全部节点
+    running --> failed : 异常 / 超过迭代上限
+    completed --> [*]
+    failed --> [*]
+```
+
+### 0.4 数据流 / 持久化
+
+```mermaid
+graph TD
+    ENGINE["engine.ts<br/>状态机"]
+
+    EMIT["emit()<br/>每次状态迁移"]
+    PERSIST["persist()<br/>每个节点边界"]
+
+    EVENTS["events.jsonl<br/>审计日志（append-only）"]
+    SNAPS["snapshots.jsonl<br/>快照链（append-only）<br/>最后一行 = 当前状态"]
+
+    LOAD["load() 崩溃恢复"]
+    AUDIT["audit() 可观测"]
+
+    ENGINE --> EMIT
+    ENGINE --> PERSIST
+    EMIT -->|"追加一行事件"| EVENTS
+    PERSIST -->|"追加一行快照"| SNAPS
+    SNAPS -->|"读最后一行 → 当前状态"| LOAD
+    EVENTS -->|"读全部 → 审计轨迹"| AUDIT
+    LOAD -->|"重建 state + seq"| ENGINE
+```
+
+---
+
 ## 1. 分层
 
 ```
