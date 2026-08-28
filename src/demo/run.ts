@@ -14,27 +14,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LoopGraphSupervisor, JsonlStore } from '../core/index.js';
 import { MockHarness } from '../adapters/mock/mockHarness.js';
-import type { GraphSpec, SupervisorSnapshot } from '../core/types.js';
-
-const graph: GraphSpec = {
-  id: 'rsi-solver',
-  name: 'RSI loop: solve → verify → human sign-off → promote',
-  nodes: [
-    { id: 'execute', kind: 'execute', label: 'Generate / improve artifact' },
-    { id: 'verify', kind: 'verify', label: 'Verify quality' },
-    { id: 'gate', kind: 'gate', label: 'Human sign-off', prompt: 'Ship this revision?' },
-    { id: 'promote', kind: 'promote', label: 'Promote to released', targetStage: 'released' },
-  ],
-  edges: [
-    { from: 'start', to: 'execute', when: 'always' },
-    { from: 'execute', to: 'verify', when: 'always' },
-    { from: 'verify', to: 'gate', when: 'pass' },
-    { from: 'verify', to: 'execute', when: 'fail' },
-    { from: 'gate', to: 'promote', when: 'pass' },
-    { from: 'gate', to: 'execute', when: 'fail' },
-    { from: 'promote', to: 'end', when: 'always' },
-  ],
-};
+import type { SupervisorSnapshot } from '../core/types.js';
+import { mockOptions, rsiGraph as graph } from './graph.js';
 
 const section = (title: string): void => {
   console.log('\n' + '═'.repeat(72));
@@ -45,7 +26,7 @@ const section = (title: string): void => {
 async function main(): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'loopgraph-demo-'));
   const store = new JsonlStore(dir, graph.id);
-  const harness = new MockHarness({ threshold: 0.8, qualityStep: 0.5 });
+  const harness = new MockHarness(mockOptions);
 
   console.log('LoopGraph Supervisor — runnable MVP demo (harness = mock, deterministic)');
   console.log(`Graph: ${graph.name}`);
@@ -87,7 +68,7 @@ async function main(): Promise<void> {
   // A fresh process would create a fresh store + harness and call load().
   const recovered = await LoopGraphSupervisor.load({
     graph,
-    harness: new MockHarness({ threshold: 0.8, qualityStep: 0.5 }),
+    harness: new MockHarness(mockOptions),
     store: new JsonlStore(dir, graph.id),
     maxIterations: 5,
   });

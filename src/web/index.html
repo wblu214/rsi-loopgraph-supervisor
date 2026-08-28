@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LoopGraph Supervisor — Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #262b36; --text: #e6e8ee;
+    --muted: #8b93a3; --accent: #4f8cff;
+    --gray: #6b7280; --blue: #3b82f6; --green: #10b981; --red: #ef4444; --orange: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "SF Pro", "Segoe UI", Roboto, "PingFang SC", sans-serif;
+         background: var(--bg); color: var(--text); font-size: 14px; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex;
+           align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .layout { display: grid; grid-template-columns: 1fr 320px; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .card h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .statusbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; background: #232834; border: 1px solid var(--border); }
+  .pill b { font-weight: 600; }
+  svg { width: 100%; height: 420px; display: block; }
+  .node rect { stroke-width: 2; rx: 8; }
+  .node text { fill: var(--text); font-size: 12px; }
+  .node .kind { fill: var(--muted); font-size: 10px; }
+  .edge { stroke: #3a4150; stroke-width: 1.5; fill: none; }
+  .edge.pass { stroke: var(--green); }
+  .edge.fail { stroke: var(--red); }
+  .edge-label { fill: var(--muted); font-size: 10px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { background: #232834; color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+           padding: 7px 12px; font-size: 13px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.warn { background: var(--orange); border-color: var(--orange); color: #1a1200; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  ul { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; }
+  li { padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 12px; display: flex; gap: 8px; }
+  li .t { color: var(--muted); white-space: nowrap; }
+  .ver { display: flex; align-items: center; gap: 6px; }
+  .stage-badge { padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+  .stage-draft { background: #374151; color: #e5e7eb; }
+  .stage-verified { background: #123c64; color: #7cc4ff; }
+  .stage-released { background: #0d3a2a; color: #5fe3b0; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .pulse { animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>LoopGraph Supervisor</h1>
+  <span class="sub" id="runId"></span>
+  <span class="sub">RSI 循环：执行 → 验证 → HITL → 晋级（可观察/可暂停/可恢复/可回滚）</span>
+</header>
+
+<div class="layout">
+  <div class="card">
+    <h2>LoopGraph</h2>
+    <div class="statusbar" id="statusbar"></div>
+    <svg id="graph" viewBox="0 0 880 440" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="controls" id="controls">
+      <button class="primary" data-action="start">▶ Start</button>
+      <button data-action="pause">⏸ Pause</button>
+      <button data-action="resume">▶ Resume</button>
+      <button class="warn" data-action="approve">✅ Approve</button>
+      <button class="warn" data-action="reject">❌ Reject</button>
+      <button data-action="rollback">↩ Rollback (last)</button>
+      <button data-action="reset">⟲ Reset</button>
+    </div>
+    <div class="hint">提示：点击图中节点可回滚到「该节点执行前」。gate 节点为 HITL，需要 Approve / Reject 放行。</div>
+  </div>
+
+  <div>
+    <div class="card" style="margin-bottom:16px">
+      <h2>版本晋级 history</h2>
+      <ul id="versions"><li><span class="t">（尚无晋级记录）</span></li></ul>
+    </div>
+    <div class="card">
+      <h2>审计日志（append-only）</h2>
+      <ul id="events"><li><span class="t">（加载中…）</span></li></ul>
+    </div>
+  </div>
+</div>
+
+<script>
+const STATUS_COLOR = {
+  pending: '#6b7280', running: '#3b82f6', completed: '#10b981',
+  failed: '#ef4444', awaiting_hitl: '#f59e0b',
+};
+const KIND_LABEL = { execute: 'execute', verify: 'verify', gate: 'gate(HITL)', promote: 'promote' };
+
+let graph = null;
+let state = null;
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  return res.json();
+}
+
+async function refresh() {
+  try {
+    const g = await api('/api/graph');
+    const s = await api('/api/state');
+    const e = await api('/api/events');
+    graph = g;
+    state = s.snapshot;
+    renderGraph();
+    renderStatus();
+    renderVersions();
+    renderEvents(e.events || []);
+  } catch (err) {
+    document.getElementById('runId').textContent = '（服务未连接）';
+  }
+}
+
+function rankOf(g) {
+  const startEdge = g.edges.find((e) => e.from === 'start');
+  const startId = startEdge ? startEdge.to : g.nodes[0].id;
+  const rank = { [startId]: 0 };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const e of g.edges) {
+      if (e.from === 'start' || e.from === 'end' || e.to === 'end') continue;
+      if (rank[e.from] === undefined) continue;
+      const r = rank[e.from] + 1;
+      if (rank[e.to] === undefined || r > rank[e.to]) { rank[e.to] = r; changed = true; }
+    }
+  }
+  return rank;
+}
+
+function renderGraph() {
+  const svg = document.getElementById('graph');
+  const g = graph;
+  if (!g) return;
+  const rank = rankOf(g);
+  const cols = {};
+  for (const n of g.nodes) { const r = rank[n.id] ?? 0; (cols[r] = cols[r] || []).push(n); }
+  const maxRank = Math.max(...Object.keys(cols).map(Number), 0);
+  const xStep = 220, yStep = 150;
+  const pos = {};
+  Object.entries(cols).forEach(([rStr, nodes]) => {
+    const r = Number(rStr);
+    const x = 110 + r * xStep;
+    nodes.forEach((n, i) => {
+      const total = nodes.length;
+      const y = 220 + (i - (total - 1) / 2) * yStep;
+      pos[n.id] = { x, y };
+    });
+  });
+
+  // edges
+  let defs = `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+    markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3a4150"/></marker></defs>`;
+  let edges = '';
+  const byId = Object.fromEntries(g.nodes.map((n) => [n.id, n]));
+  for (const e of g.edges) {
+    if (e.from === 'start' || e.to === 'end') continue;
+    const a = pos[e.from], b = pos[e.to];
+    if (!a || !b) continue;
+    const backward = rank[e.to] <= rank[e.from];
+    const cls = e.when === 'pass' ? 'pass' : e.when === 'fail' ? 'fail' : '';
+    let d, lx, ly;
+    if (backward) {
+      const midY = Math.max(a.y, b.y) + 90;
+      d = `M ${a.x} ${a.y + 34} C ${a.x} ${midY}, ${b.x} ${midY}, ${b.x} ${b.y + 34}`;
+      lx = (a.x + b.x) / 2; ly = midY - 6;
+    } else {
+      d = `M ${a.x + 62} ${a.y} C ${a.x + 110} ${a.y}, ${b.x - 110} ${b.y}, ${b.x - 62} ${b.y}`;
+      lx = (a.x + b.x) / 2; ly = (a.y + b.y) / 2 - 8;
+    }
+    edges += `<path class="edge ${cls}" d="${d}" marker-end="url(#arrow)"/>`;
+    if (e.when && e.when !== 'always') {
+      edges += `<text class="edge-label" x="${lx}" y="${ly}" text-anchor="middle">${e.when}</text>`;
+    }
+  }
+
+  // nodes
+  let nodes = '';
+  for (const n of g.nodes) {
+    const p = pos[n.id];
+    const st = state?.nodes?.[n.id]?.status ?? 'pending';
+    const color = STATUS_COLOR[st] || STATUS_COLOR.pending;
+    const cls = st === 'awaiting_hitl' || st === 'running' ? 'pulse' : '';
+    const score = state?.nodes?.[n.id]?.score;
+    const label = n.label || n.id;
+    const sub = `${KIND_LABEL[n.kind] || n.kind} · ${st}` +
+      (score !== undefined ? ` · score ${score}` : '');
+    nodes += `<g class="node ${cls}" data-node="${n.id}" style="cursor:pointer">
+      <rect x="${p.x - 62}" y="${p.y - 34}" width="124" height="68" fill="#1c2029" stroke="${color}"/>
+      <text x="${p.x}" y="${p.y - 10}" text-anchor="middle" font-weight="600">${n.id}</text>
+      <text class="kind" x="${p.x}" y="${p.y + 8}" text-anchor="middle">${sub}</text>
+      <text x="${p.x}" y="${p.y + 22}" text-anchor="middle" fill="${color}">${label}</text>
+    </g>`;
+  }
+  svg.innerHTML = defs + edges + nodes;
+  svg.querySelectorAll('.node').forEach((el) => {
+    el.addEventListener('click', () => rollbackTo(el.getAttribute('data-node')));
+  });
+}
+
+function renderStatus() {
+  const s = state;
+  if (!s) return;
+  document.getElementById('runId').textContent = `run ${s.runId}`;
+  const art = s.currentArtifact || {};
+  const bar = document.getElementById('statusbar');
+  bar.innerHTML = `
+    <span class="pill">status <b>${s.status}</b></span>
+    <span class="pill">stage <b>${s.currentStage}</b></span>
+    <span class="pill">iteration <b>${s.currentIteration}</b></span>
+    <span class="pill">cursor <b>${s.cursorNodeId ?? '—'}</b></span>
+    <span class="pill">artifact <b>${art.revision ? 'rev' + art.revision + '@q' + art.quality : '—'}</b></span>`;
+}
+
+function renderVersions() {
+  const list = document.getElementById('versions');
+  const vs = state?.versions || [];
+  if (!vs.length) { list.innerHTML = '<li><span class="t">（尚无晋级记录）</span></li>'; return; }
+  list.innerHTML = vs.map((v) => `
+    <li><span class="stage-badge stage-${v.stage}">${v.stage}</span>
+        <span>iter ${v.iteration} · node ${v.nodeId}</span></li>`).join('');
+}
+
+function renderEvents(events) {
+  const list = document.getElementById('events');
+  if (!events.length) { list.innerHTML = '<li><span class="t">（暂无）</span></li>'; return; }
+  const tail = events.slice(-30).reverse();
+  list.innerHTML = tail.map((e) => {
+    const node = e.payload && e.payload.nodeId ? ` node=${e.payload.nodeId}` : '';
+    return `<li><span class="t">#${e.seq}</span><span>${e.type}${node}</span></li>`;
+  }).join('');
+}
+
+async function action(name, nodeId, note) {
+  await api('/api/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: name, nodeId, note }),
+  });
+  await refresh();
+}
+
+function rollbackTo(nodeId) {
+  action('rollback', nodeId);
+}
+
+document.getElementById('controls').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button');
+  if (!btn) return;
+  if (btn.dataset.action === 'approve') action('approve', undefined, 'approved from dashboard');
+  else if (btn.dataset.action === 'reject') action('reject', undefined, 'rejected from dashboard');
+  else action(btn.dataset.action);
+});
+
+refresh();
+setInterval(refresh, 800);
+</script>
+</body>
+</html>

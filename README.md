@@ -64,11 +64,27 @@ src/adapters/dsh/*    ← DSH-first 集成：DshHarnessAdapter + Cordis 插件
 ```bash
 npm install
 npm run demo      # 确定性演示：无需 LLM / 无需 API key
+npm run web       # Web 可视化面板：http://127.0.0.1:3210
 npm test          # 5 个测试：happy path / pause / rollback / recovery / 迭代上限
 npm run typecheck # tsc --noEmit
 ```
 
 `npm run demo` 会逐步演示：**创建 → 暂停 → 回滚 → 恢复 → HITL 拒绝（回到循环）→ 崩溃恢复 → HITL 通过 → 版本晋级 → 审计日志**，全程可复现。
+
+### Web 可视化面板
+
+```bash
+npm run web     # 然后浏览器打开 http://127.0.0.1:3210
+```
+
+一个零依赖（Node 内置 `http` + 原生 SVG）的实时仪表盘，让你**观察并操控**一个正在跑的 run：
+
+- 顶部状态栏：`status / stage / iteration / cursor / artifact`
+- 中间 **LoopGraph 图**：节点按状态着色（灰=pending / 蓝=running / 绿=completed / 红=failed / 橙=awaiting HITL），`fail` 回环边红色、`pass` 边绿色；**点击节点可回滚到该节点执行前**
+- 控制按钮：Start / Pause / Resume / Approve / Reject / Rollback / Reset
+- 右侧：版本晋级历史 + append-only 审计日志
+
+它和 CLI demo 共享同一个 `rsiGraph`（`src/demo/graph.ts`），数据落盘到 `.demo-data/`，服务重启后会**自动恢复**上次的 run（`load()`）。
 
 ---
 
@@ -101,7 +117,10 @@ src/
     mock/mockHarness.ts   # 确定性 mock（demo/测试用）
     dsh/dshHarness.ts     # DSH-first adapter（ctx.subagents 委派）
     dsh/plugin.ts         # Cordis 插件（在 DSH 内编译）
-  demo/run.ts             # 可运行 demo
+  demo/run.ts             # 可运行 demo（CLI）
+  demo/graph.ts           # 共享的 RSI 示例图
+  web/server.ts           # Web 仪表盘服务（零依赖 node:http）
+  web/index.html          # Web UI（原生 SVG + vanilla JS）
 test/engine.test.ts       # node:test 测试
 docs/
   DECISIONS.md            # 决策记录（为什么这么做）
