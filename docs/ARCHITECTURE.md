@@ -1,6 +1,6 @@
 # 架构
 
-这份文档讲**实现细节**：状态机怎么转、边怎么跟随、持久化怎么落盘、崩溃后怎么恢复。配合 [`DECISIONS.md`](DECISIONS.md)（为什么）一起读。
+这份文档讲**实现细节**：状态机怎么转、边怎么跟随、持久化怎么落盘、崩溃后怎么恢复。
 
 ---
 
@@ -119,7 +119,7 @@ graph TD
 └─────────────────────────────────────────────────────────────┘
 ```
 
-依赖方向是**单向向下**：`demo → adapters → core`，且 `core` 只依赖 Node 内置模块。这是 D4（harness-neutral）的物理体现。
+依赖方向是**单向向下**：`demo → adapters → core`，且 `core` 只依赖 Node 内置模块。这是 harness-neutral 的物理体现。
 
 ---
 
@@ -164,7 +164,7 @@ idle → running ⇄ paused
 1. 取 `cursorNodeId`（首次用 `start` 边或入度为 0 的节点）。
 2. 跑该节点（见下）。
 3. 若节点导致停机（gate / 失败 / 完成）→ 返回。
-4. 若 `pauseRequested` → 置 `paused`、落盘、返回（D6：暂停落在节点边界）。
+4. 若 `pauseRequested` → 置 `paused`、落盘、返回。
 5. 回到 1。
 
 `runNode(node)` 分四类：
@@ -179,7 +179,7 @@ idle → running ⇄ paused
 - `pass`：`ok === true`
 - `fail`：`ok === false`
 
-匹配到的边决定下一个节点；`fail` 边会令 `currentIteration += 1`（RSI 迭代计数），超过 `maxIterations` 即 `failed`（D12）。
+匹配到的边决定下一个节点；`fail` 边会令 `currentIteration += 1`（RSI 迭代计数），超过 `maxIterations` 即 `failed`。
 
 ---
 
@@ -202,13 +202,13 @@ idle → running ⇄ paused
 readSnapshots() → 取最后一行 → 校验 graphId 一致 → 恢复 state + seq
 ```
 
-不重放事件；事件日志仅供 `audit()` 做可观测性。这是 D2 的取舍：快照是状态真源，事件是审计。
+不重放事件；事件日志仅供 `audit()` 做可观测性。这样取舍是因为快照做状态真源、恢复便宜，事件只做审计。
 
 ### 4.3 回滚（`rollback`）
 
 1. 在快照链里**从后往前**找「`cursorNodeId === target` 且该节点 `status === 'pending'`」的快照（即该节点执行前的那份）。
 2. 恢复它，`status → rolled_back`，内存快照列表**截断**到目标之后。
-3. 追加 `rolled_back` 事件（记录 `restoredFromSeq` / `wasAtSeq`），`seq` 保持单调（D7）。
+3. 追加 `rolled_back` 事件（记录 `restoredFromSeq` / `wasAtSeq`），`seq` 保持单调。
 
 ---
 

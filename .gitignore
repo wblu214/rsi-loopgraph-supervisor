@@ -16,3 +16,9 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+
+# 本地私密/过程文档 —— 只在本地留，不上传 GitHub
+resume.md
+docs/DECISIONS.md
+docs/ASSIGNMENT.md
+docs/PITCH.md
