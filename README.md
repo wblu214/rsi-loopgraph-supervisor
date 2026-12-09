@@ -1,12 +1,14 @@
 # LoopGraph Supervisor
 
-一个给 DeepSeek Harness（DSH）写的 agent 监督器。它把 agent 的「执行 → 验证 → 循环 → 人工签字 → 版本晋级」建模成一张图，每一步都落盘，所以能暂停、能恢复、能回滚，进程崩了也能从原地接着跑。
+一个给 DeepSeek Harness（DSH）写的 agent 监督器。它把 agent 的「执行 → 验证 → 循环 → 人工签字 → 版本晋级」建模成一张图，支持在节点边界暂停、从已写入的快照恢复，以及回滚监督器状态。
 
 ## 为什么写这个
 
 DSH 本身能跑 agent 循环，但它文档里明说了两件事：workflow 没有检查点、重启后不能恢复；goal 只记状态、不负责调度。递归自我改进（RSI）这种「产出 → 验证 → 改一版再来」的场景，缺的正好是这一层监督。这个项目就是补这个空。
 
 ## 跑起来
+
+需要 Node.js 20.6 或以上版本。
 
 ```bash
 npm install
@@ -42,6 +44,6 @@ docs/             架构说明
 - `gate` 人工签字，approve 放行、reject 打回去重做
 - `promote` 晋级，draft → verified → released
 
-每一步都追加一条审计日志和一份快照。当前状态就是快照的最后一行；回滚就是恢复某一步执行前的快照；崩溃后 `load()` 直接读快照回来。
+审计事件与状态快照分别追加到两个 JSONL 文件中。`load()` 从最后一份快照恢复，不重放审计日志。若进程在写入两者之间退出，日志可能比恢复出的状态更新。恢复和回滚只管理监督器状态，不会撤销 Harness 已执行的外部操作，也不保证外部操作只执行一次。
 
 细节看 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
