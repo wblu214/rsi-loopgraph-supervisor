@@ -10,7 +10,7 @@
   "scripts": {
     "demo": "tsx src/demo/run.ts",
     "web": "tsx src/web/server.ts",
-    "test": "node --import tsx --test \"test/*.test.ts\"",
+    "test": "node scripts/test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
