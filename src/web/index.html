@@ -97,6 +97,8 @@ const KIND_LABEL = { execute: 'execute', verify: 'verify', gate: 'gate(HITL)', p
 
 let graph = null;
 let state = null;
+let nextRefresh = 0;
+let latestSettledRefresh = 0;
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -104,17 +106,22 @@ async function api(path, opts) {
 }
 
 async function refresh() {
+  const request = ++nextRefresh;
   try {
     const g = await api('/api/graph');
     const s = await api('/api/state');
     const e = await api('/api/events');
+    if (request < latestSettledRefresh) return;
+    latestSettledRefresh = request;
     graph = g;
     state = s.snapshot;
     renderGraph();
     renderStatus();
     renderVersions();
     renderEvents(e.events || []);
-  } catch (err) {
+  } catch {
+    if (request < latestSettledRefresh) return;
+    latestSettledRefresh = request;
     document.getElementById('runId').textContent = '（服务未连接）';
   }
 }
