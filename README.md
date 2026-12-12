@@ -14,7 +14,7 @@ DSH 本身能跑 agent 循环，但它文档里明说了两件事：workflow 没
 npm install
 npm run demo    # 终端里逐步演示整个流程
 npm run web     # web 面板，浏览器打开 http://127.0.0.1:3210
-npm test        # 5 个测试
+npm test        # 运行测试
 npm run typecheck
 ```
 
