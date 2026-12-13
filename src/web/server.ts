@@ -19,7 +19,8 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { JsonlStore, LoopGraphSupervisor } from '../core/index.js';
+import { JsonlStore } from '../core/index.js';
+import { dashboardRun } from './dashboardRun.js';
 import { MockHarness } from '../adapters/mock/mockHarness.js';
 import { mockOptions, rsiGraph } from '../demo/graph.js';
 import type { LoopEvent, SupervisorSnapshot } from '../core/types.js';
@@ -28,36 +29,14 @@ const PORT = Number(process.env.PORT ?? 3210);
 const STORAGE_DIR = join(process.cwd(), '.demo-data');
 const here = dirname(fileURLToPath(import.meta.url));
 
-let supervisor: LoopGraphSupervisor | null = null;
+const run = dashboardRun({
+  graph: rsiGraph,
+  harness: new MockHarness(mockOptions),
+  store: new JsonlStore(STORAGE_DIR, rsiGraph.id),
+  maxIterations: 5,
+});
 // Serialize control actions so concurrent clicks can't interleave state changes.
 let chain: Promise<unknown> = Promise.resolve();
-
-async function resetSupervisor(): Promise<LoopGraphSupervisor> {
-  const store = new JsonlStore(STORAGE_DIR, rsiGraph.id);
-  supervisor = await LoopGraphSupervisor.create({
-    graph: rsiGraph,
-    harness: new MockHarness(mockOptions),
-    store,
-    maxIterations: 5,
-  });
-  return supervisor;
-}
-
-async function loadOrReset(): Promise<LoopGraphSupervisor> {
-  if (supervisor) return supervisor;
-  // Try to recover a persisted run first; otherwise create a fresh one.
-  try {
-    supervisor = await LoopGraphSupervisor.load({
-      graph: rsiGraph,
-      harness: new MockHarness(mockOptions),
-      store: new JsonlStore(STORAGE_DIR, rsiGraph.id),
-      maxIterations: 5,
-    });
-  } catch {
-    supervisor = null;
-  }
-  return supervisor ?? (await resetSupervisor());
-}
 
 type ControlAction =
   | 'start'
@@ -70,10 +49,10 @@ type ControlAction =
 
 async function applyControl(action: ControlAction, nodeId?: string, note?: string): Promise<SupervisorSnapshot> {
   if (action === 'reset') {
-    const sup = await resetSupervisor();
+    const sup = await run.reset();
     return sup.snapshot;
   }
-  const sup = await loadOrReset();
+  const sup = await run.get();
   switch (action) {
     case 'start': return sup.start();
     case 'pause': return sup.pause();
@@ -116,12 +95,12 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (path === '/api/state' && req.method === 'GET') {
-      const sup = await loadOrReset();
+      const sup = await run.get();
       sendJson(res, 200, { snapshot: sup.snapshot });
       return;
     }
     if (path === '/api/events' && req.method === 'GET') {
-      const sup = await loadOrReset();
+      const sup = await run.get();
       const events: LoopEvent[] = await sup.audit();
       sendJson(res, 200, { events });
       return;
