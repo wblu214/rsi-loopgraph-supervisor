@@ -20,7 +20,7 @@
  * is replay cost at scale, which snapshots already bound.
  */
 
-import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { LoopEvent, SupervisorSnapshot } from './types.js';
 
@@ -69,6 +69,19 @@ export class JsonlStore implements Storage {
   async readSnapshots(): Promise<SupervisorSnapshot[]> {
     const lines = await this.readLines(this.snapshotsPath);
     return lines.map((line) => JSON.parse(line) as SupervisorSnapshot);
+  }
+
+  /** An empty file is still persisted state, not permission to start over. */
+  async hasPersistedFiles(): Promise<boolean> {
+    for (const path of [this.snapshotsPath, this.eventsPath]) {
+      try {
+        await lstat(path);
+        return true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    }
+    return false;
   }
 
   async clear(): Promise<void> {

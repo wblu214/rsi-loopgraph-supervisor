@@ -80,6 +80,19 @@ export class LoopGraphSupervisor {
   static async create(opts: SupervisorOptions): Promise<LoopGraphSupervisor> {
     validateGraph(opts.graph);
     await opts.store.clear();
+    return this.persistInitialRun(opts);
+  }
+
+  /** Open existing state, or initialize without deleting files on first use. */
+  static async open(
+    opts: SupervisorOptions & { store: Storage & { hasPersistedFiles(): Promise<boolean> } },
+  ): Promise<LoopGraphSupervisor> {
+    if (await opts.store.hasPersistedFiles()) return this.load(opts);
+    validateGraph(opts.graph);
+    return this.persistInitialRun(opts);
+  }
+
+  private static async persistInitialRun(opts: SupervisorOptions): Promise<LoopGraphSupervisor> {
     const runId = opts.runId ?? `${opts.graph.id}-${randomUUID().slice(0, 8)}`;
     const base = makeInitialSnapshot(opts.graph, runId);
     const sup = new LoopGraphSupervisor(opts, base, [base]);
