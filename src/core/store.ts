@@ -20,7 +20,7 @@
  * is replay cost at scale, which snapshots already bound.
  */
 
-import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { LoopEvent, SupervisorSnapshot } from './types.js';
 
@@ -51,9 +51,8 @@ export class JsonlStore implements Storage {
 
   async appendEvents(events: LoopEvent[]): Promise<void> {
     if (events.length === 0) return;
-    await mkdir(this.dir, { recursive: true });
     const text = events.map((e) => JSON.stringify(e)).join('\n') + '\n';
-    await appendFile(this.eventsPath, text, 'utf8');
+    await this.appendLines(this.eventsPath, text);
   }
 
   async readEvents(): Promise<LoopEvent[]> {
@@ -62,8 +61,7 @@ export class JsonlStore implements Storage {
   }
 
   async appendSnapshot(snapshot: SupervisorSnapshot): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
-    await appendFile(this.snapshotsPath, JSON.stringify(snapshot) + '\n', 'utf8');
+    await this.appendLines(this.snapshotsPath, JSON.stringify(snapshot) + '\n');
   }
 
   async readSnapshots(): Promise<SupervisorSnapshot[]> {
@@ -74,6 +72,34 @@ export class JsonlStore implements Storage {
   async clear(): Promise<void> {
     await rm(this.eventsPath, { force: true });
     await rm(this.snapshotsPath, { force: true });
+  }
+
+  private async appendLines(path: string, text: string): Promise<void> {
+    await mkdir(this.dir, { recursive: true });
+    const file = await open(path, 'a+');
+    try {
+      const { size } = await file.stat();
+      let separator = '';
+      if (size > 0) {
+        const end = Buffer.alloc(1);
+        const { bytesRead } = await file.read(end, 0, 1, size - 1);
+        if (bytesRead !== 1) throw new Error('JSONL file changed during append');
+        if (end[0] !== 0x0a) {
+          // The normal newline-terminated path never rescans the log.
+          const existing = await file.readFile('utf8');
+          const tail = existing.slice(existing.lastIndexOf('\n') + 1);
+          try {
+            JSON.parse(tail);
+          } catch (cause) {
+            throw new Error('Incomplete JSONL tail; existing data left intact', { cause });
+          }
+          separator = '\n';
+        }
+      }
+      await file.appendFile(separator + text, 'utf8');
+    } finally {
+      await file.close();
+    }
   }
 
   private async readLines(path: string): Promise<string[]> {
