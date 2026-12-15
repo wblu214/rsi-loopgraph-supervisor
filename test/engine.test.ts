@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -159,3 +159,34 @@ test('iteration cap stops an unbounded loop with a failed status', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+for (const kind of ['unterminated tail', 'interior record'] as const) {
+  test(`load reports a malformed snapshot ${kind} and preserves both files`, async (t) => {
+    const { store, dir } = await tempStore();
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const options = { graph, harness: new MockHarness({ threshold: 0.8, qualityStep: 0.5 }), store };
+    const sup = await LoopGraphSupervisor.create(options);
+    await sup.start();
+    const path = join(dir, `${graph.id}.snapshots.jsonl`);
+    const eventsPath = join(dir, `${graph.id}.events.jsonl`);
+    const original = await readFile(path, 'utf8');
+    const events = await readFile(eventsPath, 'utf8');
+    const lines = original.trimEnd().split('\n');
+    assert.ok(lines.length > 1);
+    const invalid = '{"partial":';
+    if (kind === 'unterminated tail') {
+      await appendFile(path, invalid);
+    } else {
+      await writeFile(path, [lines[0], '', invalid, ...lines.slice(1), ''].join('\n'));
+    }
+    const changed = await readFile(path, 'utf8');
+    await assert.rejects(LoopGraphSupervisor.load(options), kind === 'unterminated tail'
+      ? new RegExp(`Invalid unterminated snapshot record at line ${lines.length + 1};.*no snapshot data was changed`)
+      : /Invalid snapshot record at line 3;.*no snapshot data was changed/);
+    assert.equal(await readFile(path, 'utf8'), changed);
+    assert.equal(await readFile(eventsPath, 'utf8'), events);
+    await writeFile(path, original.trimEnd()); // Complete final record without LF is valid.
+    const recovered = await LoopGraphSupervisor.load(options);
+    assert.deepEqual(recovered.snapshot, JSON.parse(lines[lines.length - 1]));
+  });
+}

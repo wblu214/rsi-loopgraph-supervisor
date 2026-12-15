@@ -67,8 +67,20 @@ export class JsonlStore implements Storage {
   }
 
   async readSnapshots(): Promise<SupervisorSnapshot[]> {
-    const lines = await this.readLines(this.snapshotsPath);
-    return lines.map((line) => JSON.parse(line) as SupervisorSnapshot);
+    const lines = (await this.readText(this.snapshotsPath)).split('\n');
+    const snapshots: SupervisorSnapshot[] = [];
+    for (const [index, value] of lines.entries()) {
+      const line = value.trim();
+      if (!line) continue;
+      try {
+        snapshots.push(JSON.parse(line) as SupervisorSnapshot);
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+        const record = index === lines.length - 1 ? 'unterminated snapshot record' : 'snapshot record';
+        throw new Error(`Invalid ${record} at line ${index + 1}; recovery stopped and no snapshot data was changed.`);
+      }
+    }
+    return snapshots;
   }
 
   async clear(): Promise<void> {
@@ -77,14 +89,14 @@ export class JsonlStore implements Storage {
   }
 
   private async readLines(path: string): Promise<string[]> {
+    return (await this.readText(path)).split('\n').map((line) => line.trim()).filter(Boolean);
+  }
+
+  private async readText(path: string): Promise<string> {
     try {
-      const text = await readFile(path, 'utf8');
-      return text
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0);
+      return await readFile(path, 'utf8');
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
       throw err;
     }
   }
