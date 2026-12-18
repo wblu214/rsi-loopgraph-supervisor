@@ -15,7 +15,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { HarnessAdapter } from './harness.js';
-import type { Storage } from './store.js';
+import type { SnapshotRecord, Storage } from './store.js';
 import {
   EDGE_END,
   EDGE_START,
@@ -48,6 +48,27 @@ export interface LoadOptions {
 
 const DEFAULT_MAX_ITERATIONS = 100;
 
+type Checkpoint = { snapshot: SupervisorSnapshot; ordinal: number };
+
+function restoreCheckpoints(records: SnapshotRecord[]): Checkpoint[] {
+  const active: Checkpoint[] = [];
+  for (const [ordinal, { rollbackTarget, ...snapshot }] of records.entries()) {
+    if (rollbackTarget === undefined && snapshot.status === 'rolled_back') {
+      // A legacy rollback does not identify the committed target. Keep its
+      // projection, but do not offer any earlier, possibly discarded records.
+      active.length = 0;
+    } else if (rollbackTarget !== undefined && rollbackTarget !== null) {
+      const index = active.findIndex((point) => point.ordinal === rollbackTarget);
+      if (index < 0 || active[index].snapshot.runId !== snapshot.runId) {
+        throw new Error(`Invalid rollback target in snapshot record ${ordinal + 1}.`);
+      }
+      active.length = index + 1;
+    }
+    active.push({ snapshot, ordinal });
+  }
+  return active;
+}
+
 export class LoopGraphSupervisor {
   private readonly graph: GraphSpec;
   private readonly harness: HarnessAdapter;
@@ -57,12 +78,14 @@ export class LoopGraphSupervisor {
   private state: SupervisorSnapshot;
   private seq: number;
   /** All snapshots seen so far, in order (rollback points + current). */
-  private checkpoints: SupervisorSnapshot[];
+  private checkpoints: Checkpoint[];
+  private nextSnapshotOrdinal: number;
 
   private constructor(
     opts: SupervisorOptions,
     initial: SupervisorSnapshot,
-    checkpoints: SupervisorSnapshot[],
+    checkpoints: Checkpoint[],
+    nextSnapshotOrdinal: number,
   ) {
     this.graph = opts.graph;
     this.harness = opts.harness;
@@ -71,6 +94,7 @@ export class LoopGraphSupervisor {
     this.state = initial;
     this.seq = initial.lastEventSeq;
     this.checkpoints = checkpoints;
+    this.nextSnapshotOrdinal = nextSnapshotOrdinal;
   }
 
   // ---------------------------------------------------------------------------
@@ -82,7 +106,7 @@ export class LoopGraphSupervisor {
     await opts.store.clear();
     const runId = opts.runId ?? `${opts.graph.id}-${randomUUID().slice(0, 8)}`;
     const base = makeInitialSnapshot(opts.graph, runId);
-    const sup = new LoopGraphSupervisor(opts, base, [base]);
+    const sup = new LoopGraphSupervisor(opts, base, [], 0);
     await sup.emit('run/created', { runId, graphId: opts.graph.id });
     await sup.persist();
     return sup;
@@ -104,7 +128,8 @@ export class LoopGraphSupervisor {
           `supplied graphId "${opts.graph.id}".`,
       );
     }
-    const sup = new LoopGraphSupervisor(opts, latest, snapshots);
+    const checkpoints = restoreCheckpoints(snapshots);
+    const sup = new LoopGraphSupervisor(opts, checkpoints[checkpoints.length - 1].snapshot, checkpoints, snapshots.length);
     return sup;
   }
 
@@ -183,7 +208,7 @@ export class LoopGraphSupervisor {
         `rollback: no checkpoint found${nodeId ? ` for node "${nodeId}"` : ''}.`,
       );
     }
-    const target = this.checkpoints[idx];
+    const { snapshot: target, ordinal } = this.checkpoints[idx];
     const wasAtSeq = this.state.lastEventSeq;
     // Revert the projection and drop forward in-memory checkpoints.
     this.state = cloneSnapshot(target);
@@ -196,7 +221,7 @@ export class LoopGraphSupervisor {
       restoredFromSeq: target.lastEventSeq,
       wasAtSeq,
     });
-    await this.persist();
+    await this.persist(ordinal);
     return this.state;
   }
 
@@ -403,7 +428,7 @@ export class LoopGraphSupervisor {
 
   private pickRollbackIndex(nodeId?: string): number {
     for (let i = this.checkpoints.length - 1; i >= 0; i--) {
-      const snap = this.checkpoints[i];
+      const snap = this.checkpoints[i].snapshot;
       const cursor = snap.cursorNodeId;
       if (!cursor) continue;
       const node = snap.nodes[cursor];
@@ -424,11 +449,11 @@ export class LoopGraphSupervisor {
     await this.store.appendEvents([event]);
   }
 
-  private async persist(): Promise<void> {
+  private async persist(rollbackTarget: number | null = null): Promise<void> {
     this.state.updatedAt = Date.now();
     const snap = cloneSnapshot(this.state);
-    this.checkpoints.push(snap);
-    await this.store.appendSnapshot(snap);
+    await this.store.appendSnapshot({ ...snap, rollbackTarget });
+    this.checkpoints.push({ snapshot: snap, ordinal: this.nextSnapshotOrdinal++ });
   }
 
   private assertStatus(expected: SupervisorSnapshot['status']): void {
