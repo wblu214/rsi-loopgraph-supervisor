@@ -6,11 +6,11 @@
  *   <runId>.events.jsonl     — the audit log (every transition, in order).
  *   <runId>.snapshots.jsonl  — checkpoints (a full snapshot written at every
  *                              node boundary and control transition). The LAST
- *                              line is the authoritative current state; earlier
- *                              lines are rollback points.
+ *                              record is the authoritative current state; earlier
+ *                              records may be rollback points on its active branch.
  *
  * Why this split (documented in docs/DECISIONS.md):
- *   - The snapshots give O(1) crash recovery and precise rollback points.
+ *   - The snapshots restore the latest projection without audit replay.
  *   - The events log gives a greppable, append-only audit trail that is never
  *     rewritten, so "what happened" can always be reconstructed by a human or
  *     by tooling — the same philosophy DSH uses for session logs.
@@ -24,11 +24,18 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/prom
 import { join } from 'node:path';
 import type { LoopEvent, SupervisorSnapshot } from './types.js';
 
+/**
+ * Metadata is local to one record, never copied into the live projection.
+ * A number is a zero-based prior record ordinal. Null denotes a non-rollback
+ * write; absence denotes pre-lineage data. Stores must preserve ordered records.
+ */
+export type SnapshotRecord = SupervisorSnapshot & { rollbackTarget?: number | null };
+
 export interface Storage {
   appendEvents(events: LoopEvent[]): Promise<void>;
   readEvents(): Promise<LoopEvent[]>;
-  appendSnapshot(snapshot: SupervisorSnapshot): Promise<void>;
-  readSnapshots(): Promise<SupervisorSnapshot[]>;
+  appendSnapshot(snapshot: SnapshotRecord): Promise<void>;
+  readSnapshots(): Promise<SnapshotRecord[]>;
   clear(): Promise<void>;
 }
 
@@ -61,14 +68,14 @@ export class JsonlStore implements Storage {
     return lines.map((line) => JSON.parse(line) as LoopEvent);
   }
 
-  async appendSnapshot(snapshot: SupervisorSnapshot): Promise<void> {
+  async appendSnapshot(snapshot: SnapshotRecord): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     await appendFile(this.snapshotsPath, JSON.stringify(snapshot) + '\n', 'utf8');
   }
 
-  async readSnapshots(): Promise<SupervisorSnapshot[]> {
+  async readSnapshots(): Promise<SnapshotRecord[]> {
     const lines = await this.readLines(this.snapshotsPath);
-    return lines.map((line) => JSON.parse(line) as SupervisorSnapshot);
+    return lines.map((line) => JSON.parse(line) as SnapshotRecord);
   }
 
   async clear(): Promise<void> {

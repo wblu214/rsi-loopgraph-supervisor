@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -158,4 +158,70 @@ test('iteration cap stops an unbounded loop with a failed status', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+
+test('reload preserves only active targets through successive rollbacks', async (t) => {
+  const { store, dir } = await tempStore();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const opts = { graph, store, harness: new MockHarness({ threshold: 0.5, qualityStep: 0.5 }) };
+  const snapshotPath = join(dir, `${graph.id}.snapshots.jsonl`);
+  let run = await LoopGraphSupervisor.create(opts);
+  await run.start();
+  const original = await readFile(snapshotPath, 'utf8');
+  await run.rollback('execute');
+  await assert.rejects(run.rollback('verify'), /no checkpoint found/);
+  await run.pause(); // Same event sequence; not itself another rollback.
+  run = await LoopGraphSupervisor.load(opts);
+  assert.equal(run.snapshot.cursorNodeId, 'execute');
+  assert.equal('rollbackTarget' in run.snapshot, false);
+  await assert.rejects(run.rollback('verify'), /no checkpoint found/);
+  await run.resume();
+  run = await LoopGraphSupervisor.load(opts);
+  assert.equal((await run.rollback('verify')).cursorNodeId, 'verify');
+  await run.rollback('execute');
+  await assert.rejects((await LoopGraphSupervisor.load(opts)).rollback('verify'), /no checkpoint found/);
+  assert.ok((await readFile(snapshotPath, 'utf8')).startsWith(original));
+});
+
+test('an audit-only rollback does not affect committed checkpoint eligibility', async (t) => {
+  const { store, dir } = await tempStore();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const opts = { graph, store, harness: new MockHarness({ threshold: 0.5, qualityStep: 0.5 }) };
+  const run = await LoopGraphSupervisor.create(opts);
+  await run.start();
+  const snapshotPath = join(dir, `${graph.id}.snapshots.jsonl`);
+  const committed = await readFile(snapshotPath, 'utf8');
+  await run.rollback('execute');
+  // Simulate the audit write succeeding while the corresponding snapshot did not.
+  await writeFile(snapshotPath, committed);
+  const audit = await readFile(join(dir, `${graph.id}.events.jsonl`), 'utf8');
+  const restored = await LoopGraphSupervisor.load(opts);
+  assert.equal(restored.snapshot.status, 'awaiting_hitl');
+  assert.equal(await readFile(join(dir, `${graph.id}.events.jsonl`), 'utf8'), audit);
+  assert.equal((await restored.rollback('verify')).cursorNodeId, 'verify');
+});
+
+test('legacy rollback loads its projection without restoring ambiguous older targets', async (t) => {
+  const { store, dir } = await tempStore();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const opts = { graph, store, harness: new MockHarness({ threshold: 0.5, qualityStep: 0.5 }) };
+  const run = await LoopGraphSupervisor.create(opts);
+  await run.start();
+  await run.rollback('execute');
+  const path = join(dir, `${graph.id}.snapshots.jsonl`);
+  const raw = await readFile(path, 'utf8');
+  const legacy = raw.trimEnd().split('\n').map((line) => {
+    const row = JSON.parse(line);
+    delete row.rollbackTarget;
+    return JSON.stringify(row);
+  }).join('\n') + '\n';
+  await writeFile(path, legacy);
+  const restored = await LoopGraphSupervisor.load(opts);
+  assert.equal(restored.snapshot.status, 'rolled_back');
+  assert.equal(restored.snapshot.cursorNodeId, 'execute');
+  await assert.rejects(restored.rollback('verify'), /no checkpoint found/);
+  assert.equal(await readFile(path, 'utf8'), legacy);
+  assert.equal((await restored.rollback('execute')).cursorNodeId, 'execute');
+  assert.equal((await LoopGraphSupervisor.load(opts)).snapshot.cursorNodeId, 'execute');
 });
